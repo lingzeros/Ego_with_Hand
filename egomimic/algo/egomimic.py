@@ -94,12 +94,8 @@ class EgoMimicModel(ACTModel):
         )  # project robot qpos to embedding
 
         self.hand_transformer_input_proj = nn.Linear(hand_state_dim, hidden_dim)
-        self.hand_encoder_action_proj = nn.Linear(
-            hand_action_dim, hidden_dim
-        )  # project action to embedding
-        self.hand_encoder_joint_proj = nn.Linear(
-            hand_state_dim, hidden_dim
-        )  # project qpos to embedding
+        self.hand_encoder_action_proj = nn.Linear(hand_action_dim, hidden_dim)  # project action to embedding
+        self.hand_encoder_joint_proj = nn.Linear(hand_state_dim, hidden_dim)  # project qpos to embedding
         self.hand_action_head = nn.Linear(hidden_dim, hand_action_dim)
 
     def forward(self, qpos, image, env_state, modality, actions, is_pad=None):

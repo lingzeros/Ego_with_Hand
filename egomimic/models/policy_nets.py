@@ -30,6 +30,7 @@ from egomimic.models.obs_nets import MIMO_MLP
 class ActorNetwork(MIMO_MLP):
     """
     A basic policy network that predicts actions from observations.
+    一个从观察预测动作的基本策略网络。
     Can optionally be goal conditioned on future observations.
     """
 
@@ -79,7 +80,7 @@ class ActorNetwork(MIMO_MLP):
         observation_group_shapes["obs"] = OrderedDict(self.obs_shapes)
 
         self._is_goal_conditioned = False
-        if goal_shapes is not None and len(goal_shapes) > 0:
+        if goal_shapes is not None and len(goal_shapes) > 0:   # 如果提供了目标形状且非空
             assert isinstance(goal_shapes, OrderedDict)
             self._is_goal_conditioned = True
             self.goal_shapes = OrderedDict(goal_shapes)

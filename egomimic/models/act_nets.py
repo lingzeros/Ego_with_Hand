@@ -71,7 +71,7 @@ class Transformer(nn.Module):
         if self.tgt_embed:
             tgt = self.tgt_embed(tgt)
 
-
+        # position encodeing
         src = src.transpose(0, 1)  # [sequence_length, batch_size, hidden_dim]
         src_position_indices = torch.arange(src.size(0), device=src.device).unsqueeze(1).expand(-1, src.size(1))  # [sequence_length, batch_size]
         src_pos = self.src_pos_encoding(src_position_indices)  # [sequence_length, batch_size, hidden_dim]
@@ -157,4 +157,94 @@ class StyleEncoder(nn.Module):
         dist = Normal(mu, (logvar / 2).exp())  # Create Normal distribution
 
         return dist
+
+class DualTransformer(Transformer):
+    '''
+    在Transformer的基础上，使用双decoder结构，分别处理机器人和手的动作序列
+    将encoder的输出分为hand和arm的部分，相互为QKV作为两个decoder的输入
+    '''
+    def __init__(self,
+        d : int,
+        h : int,
+        d_ff : int,
+        num_layers : int,
+        dropout : float = 0.1,
+        src_vocab_size: Optional[int] = None,
+        tgt_vocab_size: Optional[int] = None,
+        pos_encoding_class: Optional[Callable[..., nn.Module]] = None
+        ):
+        super().__init__()
+
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=d, nhead=h, dim_feedforward=d_ff, dropout=dropout, batch_first=True
+        )
+
+        decoder_layer = nn.TransformerDecoderLayer(
+            d_model=d, nhead=h, dim_feedforward=d_ff, dropout=dropout, batch_first=True
+        )
+
+        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=num_layers)
+        self.decoder_arm = nn.TransformerDecoder(decoder_layer, num_layers=num_layers)
+        self.decoder_hand = nn.TransformerDecoder(decoder_layer, num_layers=num_layers)
+
+        self.sep_attn_hand = nn.MultiheadAttention(embed_dim=d, num_heads=h, batch_first=True)
+        self.sep_attn_arm = nn.MultiheadAttention(embed_dim=d, num_heads=h, batch_first=True)
+
+    def forward(self, src, tgt, auto_masks=False):
+        assert auto_masks == False, "Auto mask not supported"
+        src_mask = tgt_mask = None
+
+        if self.src_embed:
+            src = self.src_embed(src)
+        if self.tgt_embed:
+            tgt = self.tgt_embed(tgt)
+
+        # position encodeing
+        src = src.transpose(0, 1)  # [sequence_length, batch_size, hidden_dim]
+        src_position_indices = torch.arange(src.size(0), device=src.device).unsqueeze(1).expand(-1, src.size(1))  # [sequence_length, batch_size]
+        src_pos = self.src_pos_encoding(src_position_indices)  # [sequence_length, batch_size, hidden_dim]
+        src = src + src_pos 
+        src = src.transpose(0, 1)
+
+        tgt = tgt.transpose(0, 1)  # [T, B, hidden_dim]
+        tgt_position_indices = torch.arange(tgt.size(0), device=tgt.device).unsqueeze(1).expand(-1, tgt.size(1))  # [sequence_length, batch_size]
+        tgt_pos = self.tgt_pos_encoding(tgt_position_indices)
+        tgt = tgt + tgt_pos 
+        tgt = tgt.transpose(0, 1)  # [B, T, hidden_dim]
+
+        src = self.dropout(src)
+        tgt = self.dropout(tgt)
+
+        # 全局encoder
+        enc = self.encoder(src, src_key_padding_mask=src_mask)
+
+        '''
+        实现enc中的hand和arm部分的分离，得到memory_arm和memory_hand：
+        从src中提取出hand和arm的embedding序列，将其分别与enc做多头注意力加权得到memory_arm和memory_hand
+        '''
+        if src.size(1) < 2:
+            raise ValueError('输入序列太短')
+        
+        # 直接使用带位置编码的src末端token作为queries
+        hand_query = src[:, -2:-1, :]
+        arm_query = src[:, -1:, :] 
+
+        # 使用专用MHA从encoder memory中分离memory_arm(m_a)和memory_hand(m_h)
+        m_h, attn_w_hand = self.sep_attn_hand(query=hand_query, key=enc, value=enc, key_padding_mask=src_mask)
+        m_a, attn_w_arm = self.sep_attn_arm(query=arm_query, key=enc, value=enc, key_padding_mask=src_mask)
+
+        '''
+        将分离出来的m_a和m_h分别送入各自的解码器，得到各自的解码器输出
+        '''
+        dec_h = self.decoder_hand(m_h, enc, tgt_key_padding_mask=None, memory_key_padding_mask=src_mask)
+        dec_a = self.decoder_arm(m_a, enc, tgt_key_padding_mask=None, memory_key_padding_mask=src_mask)
+
+        if self.fc:
+            dec_a = self.fc(dec_a)
+            dec_h = self.fc(dec_h)
+        
+        dec = torch.cat(dec_a,dec_h)
+
+        return dec
+
 
